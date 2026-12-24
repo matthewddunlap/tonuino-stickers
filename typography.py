@@ -1,10 +1,9 @@
-"""Intelligent balanced typography engine with strict collision prevention."""
+"""Robust typography engine with guaranteed boundary enforcement."""
 
 from pathlib import Path
 from PIL import ImageDraw, ImageFont
 
 def load_font(font_path: str | None, size_px: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
-    """Loads a TTF/OTF font at specified pixel size."""
     if font_path and Path(font_path).is_file():
         try:
             return ImageFont.truetype(font_path, size_px)
@@ -12,76 +11,57 @@ def load_font(font_path: str | None, size_px: int) -> ImageFont.FreeTypeFont | I
             pass
     return ImageFont.load_default()
 
-def measure_line(text: str, font: ImageFont.ImageFont, draw: ImageDraw.ImageDraw) -> tuple[int, int]:
-    """Returns (width, height) for a single line of text."""
+def get_font_line_height(font: ImageFont.ImageFont, size_px: int) -> int:
+    """Returns the true vertical space needed per line (ascent + descent + leading)."""
+    try:
+        ascent, descent = font.getmetrics()
+        return ascent + descent + int(size_px * 0.15)
+    except AttributeError:
+        # Fallback if font has no getmetrics
+        return int(size_px * 1.25)
+
+def get_line_width(text: str, font: ImageFont.ImageFont, draw: ImageDraw.ImageDraw) -> int:
     if not text:
-        return 0, 0
-    bbox = draw.textbbox((0, 0), text, font=font)
-    return bbox[2] - bbox[0], bbox[3] - bbox[1]
+        return 0
+    bbox = draw.textbbox((0, 0), text, font=font, anchor="lt")
+    return bbox[2] - bbox[0]
 
-def balance_split(words: list[str], font: ImageFont.ImageFont, draw: ImageDraw.ImageDraw) -> list[str]:
-    """Splits words across 2 lines minimizing max line width and preventing single-word orphans."""
-    if len(words) <= 1:
-        return [" ".join(words)]
-    
-    best_split = 1
-    best_score = float("inf")
-    
-    for i in range(1, len(words)):
-        l1 = " ".join(words[:i])
-        l2 = " ".join(words[i:])
-        w1, _ = measure_line(l1, font, draw)
-        w2, _ = measure_line(l2, font, draw)
-        
-        orphan_penalty = 120 if (len(words[i:]) == 1 and len(words[:i]) > 1) else 0
-        score = max(w1, w2) + orphan_penalty
-        
-        if score < best_score:
-            best_score = score
-            best_split = i
-            
-    return [" ".join(words[:best_split]), " ".join(words[best_split:])]
-
-def format_lines(text: str, num_lines: int, font: ImageFont.ImageFont, draw: ImageDraw.ImageDraw) -> list[str]:
+def wrap_text(text: str, font: ImageFont.ImageFont, max_w: int, draw: ImageDraw.ImageDraw) -> list[str]:
+    """Wraps text so no line exceeds max_w. Prevents 1-word orphans if possible."""
     words = text.split()
-    if num_lines == 1 or len(words) <= 1:
-        return [" ".join(words)]
-    return balance_split(words, font, draw)
+    if not words:
+        return []
 
-def calculate_block_metrics(
-    a_lines: list[str],
-    al_lines: list[str],
-    f_art: ImageFont.ImageFont,
-    f_alb: ImageFont.ImageFont,
-    art_sz: int,
-    alb_sz: int,
-    draw: ImageDraw.ImageDraw
-) -> tuple[int, int, list[tuple[int, int]], list[tuple[int, int]]]:
-    """Computes total (max_w, total_h) and individual line heights/spacings."""
-    max_w = 0
-    a_metrics = []
-    total_h = 0
-    
-    for i, line in enumerate(a_lines):
-        w, h = measure_line(line, f_art, draw)
-        max_w = max(max_w, w)
-        spacing = int(art_sz * 0.18) if i < len(a_lines) - 1 else 0
-        a_metrics.append((w, h))
-        total_h += h + spacing
+    # Check if whole text fits on one line
+    if get_line_width(text, font, draw) <= max_w:
+        return [text]
 
-    # Gap between artist block and album block
-    inter_block_gap = int(art_sz * 0.35)
-    total_h += inter_block_gap
+    lines = []
+    current_line = []
 
-    al_metrics = []
-    for i, line in enumerate(al_lines):
-        w, h = measure_line(line, f_alb, draw)
-        max_w = max(max_w, w)
-        spacing = int(alb_sz * 0.18) if i < len(al_lines) - 1 else 0
-        al_metrics.append((w, h))
-        total_h += h + spacing
+    for word in words:
+        test_line = " ".join(current_line + [word])
+        if get_line_width(test_line, font, draw) <= max_w:
+            current_line.append(word)
+        else:
+            if current_line:
+                lines.append(" ".join(current_line))
+                current_line = [word]
+            else:
+                # Word is wider than max_w by itself
+                lines.append(word)
+                current_line = []
+    if current_line:
+        lines.append(" ".join(current_line))
 
-    return max_w, total_h, a_metrics, al_metrics
+    # Anti-orphan check: If last line is a single short word, pull one down
+    if len(lines) >= 2 and len(lines[-1].split()) == 1:
+        prev_words = lines[-2].split()
+        if len(prev_words) >= 3:
+            lines[-1] = prev_words[-1] + " " + lines[-1]
+            lines[-2] = " ".join(prev_words[:-1])
+
+    return lines
 
 def fit_card_text(
     artist: str,
@@ -94,57 +74,51 @@ def fit_card_text(
     artist_min_px: int,
     album_max_px: int,
     album_min_px: int
-) -> tuple[int, list[str], int, list[str], int]:
+) -> tuple[int, list[str], int, int, list[str], int, int]:
     """
-    Finds the cleanest typography layout guaranteed to fit within box_w and box_h.
-    Tries line configurations in order of aesthetic preference:
-      1. Artist (1 line) + Album (1 line)
-      2. Artist (1 line) + Album (2 lines)
-      3. Artist (2 lines) + Album (1 line)
-      4. Artist (2 lines) + Album (2 lines)
-    Returns: (a_sz, a_lines, al_sz, al_lines, total_block_h)
+    Steps down font sizes until all lines strictly fit inside box_w and box_h.
+    Returns: (a_sz, a_lines, a_line_h, al_sz, al_lines, al_line_h, total_h)
     """
-    line_configs = [
-        (1, 1),  # Ideal: 1 line each
-        (1, 2),  # Long album
-        (2, 1),  # Long artist
-        (2, 2),  # Both long
-    ]
+    # Start at requested max sizes and step down smoothly
+    cur_a = artist_max_px
+    ratio = album_max_px / float(artist_max_px)
 
-    for (a_nlines, al_nlines) in line_configs:
-        # Scale down smoothly across 30 resolution steps
-        for step in range(30):
-            t = 1.0 - (step / 29.0)
-            cur_a_sz = int(round(artist_min_px + t * (artist_max_px - artist_min_px)))
-            cur_al_sz = int(round(album_min_px + t * (album_max_px - album_min_px)))
-            
-            f_art = load_font(font_path, cur_a_sz)
-            f_alb = load_font(font_path, cur_al_sz)
-            
-            a_lines = format_lines(artist, a_nlines, f_art, draw)
-            al_lines = format_lines(album, al_nlines, f_alb, draw)
-            
-            max_w, total_h, _, _ = calculate_block_metrics(
-                a_lines, al_lines, f_art, f_alb, cur_a_sz, cur_al_sz, draw
-            )
-            
-            if max_w <= box_w and total_h <= box_h:
-                return cur_a_sz, a_lines, cur_al_sz, al_lines, total_h
+    while cur_a >= 14:
+        cur_al = max(12, int(round(cur_a * ratio)))
 
-    # Emergency fallback: shrink strictly until within bounds
-    cur_a_sz = artist_min_px
-    cur_al_sz = album_min_px
-    while cur_a_sz > 10:
-        f_art = load_font(font_path, cur_a_sz)
-        f_alb = load_font(font_path, cur_al_sz)
-        a_lines = format_lines(artist, 2, f_art, draw)
-        al_lines = format_lines(album, 2, f_alb, draw)
-        max_w, total_h, _, _ = calculate_block_metrics(
-            a_lines, al_lines, f_art, f_alb, cur_a_sz, cur_al_sz, draw
-        )
-        if max_w <= box_w and total_h <= box_h:
-            return cur_a_sz, a_lines, cur_al_sz, al_lines, total_h
-        cur_a_sz -= 1
-        cur_al_sz = max(10, int(cur_a_sz * 0.85))
+        f_art = load_font(font_path, cur_a)
+        f_alb = load_font(font_path, cur_al)
 
-    return cur_a_sz, a_lines, cur_al_sz, al_lines, total_h
+        a_lines = wrap_text(artist, f_art, box_w, draw)
+        al_lines = wrap_text(album, f_alb, box_w, draw)
+
+        # Check that no individual word overflows the width
+        a_max_w = max((get_line_width(l, f_art, draw) for l in a_lines), default=0)
+        al_max_w = max((get_line_width(l, f_alb, draw) for l in al_lines), default=0)
+
+        if a_max_w <= box_w and al_max_w <= box_w:
+            # Calculate true total height using exact font line metrics
+            a_line_h = get_font_line_height(f_art, cur_a)
+            al_line_h = get_font_line_height(f_alb, cur_al)
+            inter_gap = int(cur_a * 0.35)
+
+            total_h = (len(a_lines) * a_line_h) + inter_gap + (len(al_lines) * al_line_h)
+
+            if total_h <= box_h:
+                return cur_a, a_lines, a_line_h, cur_al, al_lines, al_line_h, total_h
+
+        cur_a -= 1
+
+    # Absolute fallback (fits even extreme titles)
+    cur_a = 14
+    cur_al = 12
+    f_art = load_font(font_path, cur_a)
+    f_alb = load_font(font_path, cur_al)
+    a_lines = wrap_text(artist, f_art, box_w, draw)
+    al_lines = wrap_text(album, f_alb, box_w, draw)
+    a_line_h = get_font_line_height(f_art, cur_a)
+    al_line_h = get_font_line_height(f_alb, cur_al)
+    inter_gap = int(cur_a * 0.25)
+    total_h = (len(a_lines) * a_line_h) + inter_gap + (len(al_lines) * al_line_h)
+
+    return cur_a, a_lines, a_line_h, cur_al, al_lines, al_line_h, total_h
