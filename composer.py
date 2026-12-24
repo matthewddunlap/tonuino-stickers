@@ -1,5 +1,6 @@
-"""Card bitmap compositor with bleed, art scaling, and typography."""
+"""Card bitmap compositor with inset art protection, bleed, and typography."""
 
+from pathlib import Path
 from PIL import Image, ImageDraw, ImageOps
 import config
 from color_utils import sample_top_strip_color, get_text_colors
@@ -16,43 +17,55 @@ def compose_card(
     album_max_pt: float = 11.0,
     album_min_pt: float = 6.5
 ) -> Image.Image:
-    """Builds a single CR80 card image (Text on Top, Cover on Bottom) at 300 DPI."""
+    """
+    Builds a CR80 card image at 300 DPI:
+      - Album art & text are inset 2.0mm inside the cutline (100% uncropped).
+      - Background color floods the 2.0mm margin and extends outward as bleed.
+    """
     total_w_px = config.mm_to_px(config.CARD_WIDTH_MM + (2 * config.BLEED_MM))
     total_h_px = config.mm_to_px(config.CARD_HEIGHT_MM + (2 * config.BLEED_MM))
-    bleed_px = config.mm_to_px(config.BLEED_MM)
     
-    text_unbled_h_px = config.mm_to_px(config.TEXT_AREA_HEIGHT_MM)
-    dividing_y_px = bleed_px + text_unbled_h_px
+    # Distance from outer bitmap edge to content frame:
+    # Bleed (1.5mm) + Sticker Inset (0.5mm) + Content Inset (2.0mm) = 4.0mm
+    margin_x_px = config.mm_to_px(config.BLEED_MM + config.STICKER_INSET_MM + config.CONTENT_INSET_MM)
+    margin_y_px = config.mm_to_px(config.BLEED_MM + config.STICKER_INSET_MM + config.CONTENT_INSET_MM)
     
-    # 1. Load cover art & square crop
+    content_w_px = config.mm_to_px(config.CONTENT_WIDTH_MM)
+    art_size_px = config.mm_to_px(config.ARTWORK_SIZE_MM)
+    text_h_px = config.mm_to_px(config.TEXT_AREA_HEIGHT_MM)
+
+    # 1. Load cover art & square crop to 1:1 (preserves 100% of the image)
     try:
         cover_raw = Image.open(image_path).convert("RGB")
     except Exception as e:
         print(f"[Warning] Could not load image '{image_path}': {e}. Using placeholder.")
         cover_raw = Image.new("RGB", (600, 600), (200, 200, 200))
 
-    art_w_px = total_w_px
-    art_h_px = total_h_px - dividing_y_px
-    cover_cropped = ImageOps.fit(cover_raw, (art_w_px, art_h_px), Image.Resampling.LANCZOS)
-    
+    cover_resized = ImageOps.fit(cover_raw, (art_size_px, art_size_px), Image.Resampling.LANCZOS)
+
     # 2. Background color selection
     bg_rgb = sample_top_strip_color(cover_raw) if smart_bg else (255, 255, 255)
     primary_rgb, secondary_rgb = get_text_colors(bg_rgb)
-    
-    # 3. Canvas base & draw cover on bottom
+
+    # 3. Canvas base (floods entire card + 2mm margin + bleed with bg color)
     card_img = Image.new("RGB", (total_w_px, total_h_px), bg_rgb)
-    card_img.paste(cover_cropped, (0, dividing_y_px))
+    
+    # Paste square album cover at the bottom of the content frame
+    art_y_px = margin_y_px + text_h_px
+    card_img.paste(cover_resized, (margin_x_px, art_y_px))
+
     draw = ImageDraw.Draw(card_img)
-    
-    # 4. Text Area Boundary
-    margin_px = config.mm_to_px(config.TEXT_SAFE_MARGIN_MM)
-    text_box_x = bleed_px + margin_px
-    text_box_y = bleed_px + margin_px
-    text_box_w = total_w_px - (2 * (bleed_px + margin_px))
-    text_box_h = text_unbled_h_px - (2 * margin_px)
-    
+
+    # 4. Text Area Boundary (Top of content frame)
     px_per_pt = config.DPI / 72.0
     
+    # Internal text padding (1.5mm) so text does not press against the content boundary
+    inner_pad_px = config.mm_to_px(1.5)
+    text_box_x = margin_x_px + inner_pad_px
+    text_box_y = margin_y_px + inner_pad_px
+    text_box_w = content_w_px - (2 * inner_pad_px)
+    text_box_h = text_h_px - (2 * inner_pad_px)
+
     # Fit artist and album independently with balanced wrapping
     a_size, a_lines, al_size, al_lines = fit_card_text(
         artist=artist,
@@ -66,10 +79,10 @@ def compose_card(
         album_max_px=int(round(album_max_pt * px_per_pt)),
         album_min_px=int(round(album_min_pt * px_per_pt)),
     )
-    
+
     f_artist = load_font(font_path, a_size)
     f_album = load_font(font_path, al_size)
-    
+
     # 5. Render Text
     cursor_y = text_box_y
     for line in a_lines:
@@ -77,13 +90,13 @@ def compose_card(
         line_h = bb[3] - bb[1]
         draw.text((text_box_x, cursor_y), line, font=f_artist, fill=primary_rgb)
         cursor_y += line_h + int(a_size * 0.20)
-        
-    cursor_y += int(a_size * 0.15)  # Visual gap
-    
+
+    cursor_y += int(a_size * 0.15)
+
     for line in al_lines:
         bb = draw.textbbox((0, 0), line, font=f_album)
         line_h = bb[3] - bb[1]
         draw.text((text_box_x, cursor_y), line, font=f_album, fill=secondary_rgb)
         cursor_y += line_h + int(al_size * 0.20)
-        
+
     return card_img

@@ -14,23 +14,27 @@ CARD_WIDTH_MM = 53.98
 CARD_HEIGHT_MM = 85.60
 CARD_CORNER_RADIUS_MM = 3.18
 
-# --- Sticker Inset (0.5mm all around) ---
+# --- Sticker Inset (Cutline dimensions) ---
 STICKER_INSET_MM = 0.5
 STICKER_WIDTH_MM = CARD_WIDTH_MM - (2 * STICKER_INSET_MM)          # 52.98 mm
 STICKER_HEIGHT_MM = CARD_HEIGHT_MM - (2 * STICKER_INSET_MM)        # 84.60 mm
 STICKER_CORNER_RADIUS_MM = CARD_CORNER_RADIUS_MM - STICKER_INSET_MM  # 2.68 mm
 
-# --- Physical Attachment Tabs (mm) ---
-# Physical uncut gap at the center of each of the 4 edges
-TAB_GAP_MM = 0.8  # 0.8mm is sturdy on sheet but peels effortlessly
+# --- Content Frame & Inset ---
+# Insets art and text 2.0mm inside the cutline so the blade never clips the art
+CONTENT_INSET_MM = 2.0
+CONTENT_WIDTH_MM = STICKER_WIDTH_MM - (2 * CONTENT_INSET_MM)        # 48.98 mm
+CONTENT_HEIGHT_MM = STICKER_HEIGHT_MM - (2 * CONTENT_INSET_MM)      # 80.60 mm
 
-# Album Artwork Dimensions (1:1 square, fills bottom of card)
-ARTWORK_SIZE_MM = CARD_WIDTH_MM
-TEXT_AREA_HEIGHT_MM = CARD_HEIGHT_MM - ARTWORK_SIZE_MM
+# Album Artwork is a true 1:1 square fitting the content width
+ARTWORK_SIZE_MM = CONTENT_WIDTH_MM                                  # 48.98 x 48.98 mm
+TEXT_AREA_HEIGHT_MM = CONTENT_HEIGHT_MM - ARTWORK_SIZE_MM          # 31.62 mm
 
-# Bleed & Inset Margins (mm)
+# Physical Attachment Tabs (mm)
+TAB_GAP_MM = 0.8
+
+# Bleed Margins (mm)
 BLEED_MM = 1.5
-TEXT_SAFE_MARGIN_MM = 3.0
 
 # Grid Imposition (3 columns x 2 rows = 6 cards)
 GRID_COLS = 3
