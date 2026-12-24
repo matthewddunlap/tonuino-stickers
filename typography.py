@@ -1,4 +1,4 @@
-"""Robust typography engine with guaranteed boundary enforcement."""
+"""Robust typography engine with tight intra-section leading and boundary enforcement."""
 
 from pathlib import Path
 from PIL import ImageDraw, ImageFont
@@ -11,14 +11,20 @@ def load_font(font_path: str | None, size_px: int) -> ImageFont.FreeTypeFont | I
             pass
     return ImageFont.load_default()
 
-def get_font_line_height(font: ImageFont.ImageFont, size_px: int) -> int:
-    """Returns the true vertical space needed per line (ascent + descent + leading)."""
+def get_font_metrics(font: ImageFont.ImageFont, size_px: int) -> tuple[int, int]:
+    """
+    Returns (intra_line_h, last_line_h):
+      - intra_line_h: tight advance between wrapped lines within the same field.
+      - last_line_h: full line height of the final line before an inter-section gap.
+    """
     try:
         ascent, descent = font.getmetrics()
-        return ascent + descent + int(size_px * 0.15)
+        # Tight advance within the same section (approx 1.02x font size)
+        intra_line_h = max(int(size_px * 1.02), ascent + int(descent * 0.4))
+        last_line_h = ascent + descent
+        return intra_line_h, last_line_h
     except AttributeError:
-        # Fallback if font has no getmetrics
-        return int(size_px * 1.25)
+        return int(size_px * 1.05), int(size_px * 1.25)
 
 def get_line_width(text: str, font: ImageFont.ImageFont, draw: ImageDraw.ImageDraw) -> int:
     if not text:
@@ -27,12 +33,10 @@ def get_line_width(text: str, font: ImageFont.ImageFont, draw: ImageDraw.ImageDr
     return bbox[2] - bbox[0]
 
 def wrap_text(text: str, font: ImageFont.ImageFont, max_w: int, draw: ImageDraw.ImageDraw) -> list[str]:
-    """Wraps text so no line exceeds max_w. Prevents 1-word orphans if possible."""
     words = text.split()
     if not words:
         return []
 
-    # Check if whole text fits on one line
     if get_line_width(text, font, draw) <= max_w:
         return [text]
 
@@ -48,7 +52,6 @@ def wrap_text(text: str, font: ImageFont.ImageFont, max_w: int, draw: ImageDraw.
                 lines.append(" ".join(current_line))
                 current_line = [word]
             else:
-                # Word is wider than max_w by itself
                 lines.append(word)
                 current_line = []
     if current_line:
@@ -63,6 +66,11 @@ def wrap_text(text: str, font: ImageFont.ImageFont, max_w: int, draw: ImageDraw.
 
     return lines
 
+def calculate_block_h(lines: list[str], intra_h: int, last_h: int) -> int:
+    if not lines:
+        return 0
+    return ((len(lines) - 1) * intra_h) + last_h
+
 def fit_card_text(
     artist: str,
     album: str,
@@ -74,12 +82,11 @@ def fit_card_text(
     artist_min_px: int,
     album_max_px: int,
     album_min_px: int
-) -> tuple[int, list[str], int, int, list[str], int, int]:
+) -> tuple[int, list[str], int, int, int, list[str], int, int, int]:
     """
     Steps down font sizes until all lines strictly fit inside box_w and box_h.
-    Returns: (a_sz, a_lines, a_line_h, al_sz, al_lines, al_line_h, total_h)
+    Returns: (a_sz, a_lines, a_intra_h, a_last_h, al_sz, al_lines, al_intra_h, al_last_h, total_h)
     """
-    # Start at requested max sizes and step down smoothly
     cur_a = artist_max_px
     ratio = album_max_px / float(artist_max_px)
 
@@ -92,33 +99,31 @@ def fit_card_text(
         a_lines = wrap_text(artist, f_art, box_w, draw)
         al_lines = wrap_text(album, f_alb, box_w, draw)
 
-        # Check that no individual word overflows the width
         a_max_w = max((get_line_width(l, f_art, draw) for l in a_lines), default=0)
         al_max_w = max((get_line_width(l, f_alb, draw) for l in al_lines), default=0)
 
         if a_max_w <= box_w and al_max_w <= box_w:
-            # Calculate true total height using exact font line metrics
-            a_line_h = get_font_line_height(f_art, cur_a)
-            al_line_h = get_font_line_height(f_alb, cur_al)
+            a_intra_h, a_last_h = get_font_metrics(f_art, cur_a)
+            al_intra_h, al_last_h = get_font_metrics(f_alb, cur_al)
             inter_gap = int(cur_a * 0.35)
 
-            total_h = (len(a_lines) * a_line_h) + inter_gap + (len(al_lines) * al_line_h)
+            total_h = calculate_block_h(a_lines, a_intra_h, a_last_h) + inter_gap + calculate_block_h(al_lines, al_intra_h, al_last_h)
 
             if total_h <= box_h:
-                return cur_a, a_lines, a_line_h, cur_al, al_lines, al_line_h, total_h
+                return cur_a, a_lines, a_intra_h, a_last_h, cur_al, al_lines, al_intra_h, al_last_h, total_h
 
         cur_a -= 1
 
-    # Absolute fallback (fits even extreme titles)
+    # Absolute fallback
     cur_a = 14
     cur_al = 12
     f_art = load_font(font_path, cur_a)
     f_alb = load_font(font_path, cur_al)
     a_lines = wrap_text(artist, f_art, box_w, draw)
     al_lines = wrap_text(album, f_alb, box_w, draw)
-    a_line_h = get_font_line_height(f_art, cur_a)
-    al_line_h = get_font_line_height(f_alb, cur_al)
+    a_intra_h, a_last_h = get_font_metrics(f_art, cur_a)
+    al_intra_h, al_last_h = get_font_metrics(f_alb, cur_al)
     inter_gap = int(cur_a * 0.25)
-    total_h = (len(a_lines) * a_line_h) + inter_gap + (len(al_lines) * al_line_h)
+    total_h = calculate_block_h(a_lines, a_intra_h, a_last_h) + inter_gap + calculate_block_h(al_lines, al_intra_h, al_last_h)
 
-    return cur_a, a_lines, a_line_h, cur_al, al_lines, al_line_h, total_h
+    return cur_a, a_lines, a_intra_h, a_last_h, cur_al, al_lines, al_intra_h, al_last_h, total_h

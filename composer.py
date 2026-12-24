@@ -1,4 +1,4 @@
-"""Card bitmap compositor with strict boundary enforcement and vertical centering."""
+"""Card bitmap compositor with tight intra-section leading and boundary enforcement."""
 
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageOps
@@ -12,15 +12,14 @@ def compose_card(
     image_path: str,
     smart_bg: bool = False,
     font_path: str | None = None,
-    artist_max_pt: float = 18.0,
+    artist_max_pt: float = 20.0,
     artist_min_pt: float = 8.0,
-    album_max_pt: float = 16.0,
+    album_max_pt: float = 17.0,
     album_min_pt: float = 7.0
 ) -> Image.Image:
     total_w_px = config.mm_to_px(config.CARD_WIDTH_MM + (2 * config.BLEED_MM))
     total_h_px = config.mm_to_px(config.CARD_HEIGHT_MM + (2 * config.BLEED_MM))
     
-    # Outer margin to content frame (Bleed + Sticker Inset + Content Inset = 4.0mm)
     margin_x_px = config.mm_to_px(config.BLEED_MM + config.STICKER_INSET_MM + config.CONTENT_INSET_MM)
     margin_y_px = config.mm_to_px(config.BLEED_MM + config.STICKER_INSET_MM + config.CONTENT_INSET_MM)
     
@@ -49,9 +48,7 @@ def compose_card(
     draw = ImageDraw.Draw(card_img)
 
     # 4. Text Area Boundary
-    # 2.5mm side padding keeps text away from the edges
-    pad_x_px = config.mm_to_px(2.5)
-    # 2.0mm top/bottom padding keeps text away from cutline and cover art
+    pad_x_px = config.mm_to_px(2.0)
     pad_y_px = config.mm_to_px(2.0)
 
     text_box_x = margin_x_px + pad_x_px
@@ -62,7 +59,11 @@ def compose_card(
     px_per_pt = config.DPI / 72.0
 
     # Fit typography inside text_box_w and text_box_h
-    a_sz, a_lines, a_line_h, al_sz, al_lines, al_line_h, total_h = fit_card_text(
+    (
+        a_sz, a_lines, a_intra_h, a_last_h,
+        al_sz, al_lines, al_intra_h, al_last_h,
+        total_h
+    ) = fit_card_text(
         artist=artist,
         album=album,
         box_w=text_box_w,
@@ -79,18 +80,26 @@ def compose_card(
     f_album = load_font(font_path, al_sz)
 
     # 5. Render Text with True Vertical Centering
-    # Extra vertical space is divided equally top and bottom
     vertical_offset = max(0, (text_box_h - total_h) // 2)
     cursor_y = text_box_y + vertical_offset
 
-    for line in a_lines:
+    # Draw artist lines (tight intra-line advance)
+    for i, line in enumerate(a_lines):
         draw.text((text_box_x, cursor_y), line, font=f_artist, fill=primary_rgb, anchor="lt")
-        cursor_y += a_line_h
+        if i < len(a_lines) - 1:
+            cursor_y += a_intra_h
+        else:
+            cursor_y += a_last_h
 
-    cursor_y += int(a_sz * 0.35)  # Gap between Artist and Album
+    # Spacious gap between Artist and Album
+    cursor_y += int(a_sz * 0.35)
 
-    for line in al_lines:
+    # Draw album lines (tight intra-line advance)
+    for i, line in enumerate(al_lines):
         draw.text((text_box_x, cursor_y), line, font=f_album, fill=secondary_rgb, anchor="lt")
-        cursor_y += al_line_h
+        if i < len(al_lines) - 1:
+            cursor_y += al_intra_h
+        else:
+            cursor_y += al_last_h
 
     return card_img
