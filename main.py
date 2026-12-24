@@ -11,10 +11,15 @@ def parse_args():
     parser = argparse.ArgumentParser(description="Generate CR80 Album Stickers (PDF + Cutline SVG)")
     parser.add_argument("--csv", required=True, help="Path to input CSV (columns: artist, album, image_path)")
     parser.add_argument("--font", default=None, help="Path to TTF/OTF font file")
-    parser.add_argument("--smart-bg", action="store_true", help="Sample album art bottom strip for background color")
+    parser.add_argument("--smart-bg", action="store_true", help="Sample album art top strip for background color")
     parser.add_argument("--reg-marks", default=None, help="Path to registration mark JPG image")
     parser.add_argument("--out-pdf", default="stickers.pdf", help="Output PDF file path")
     parser.add_argument("--out-svg", default="cutlines.svg", help="Output SVG cutline file path")
+    
+    # Font controls (in points)
+    parser.add_argument("--max-font", type=float, default=11.0, help="Maximum font size in points (default: 11.0)")
+    parser.add_argument("--min-font", type=float, default=6.5, help="Minimum font size in points (default: 6.5)")
+    
     return parser.parse_args()
 
 def main():
@@ -36,7 +41,7 @@ def main():
 
     print(f"[Loaded] {len(records)} album entries from CSV.")
 
-    # 2. Render Card Bitmaps
+    # 2. Render Card Bitmaps (Text on Top, Cover on Bottom)
     rendered_cards = []
     for idx, item in enumerate(records, start=1):
         print(f"[{idx}/{len(records)}] Rendering: {item['artist']} - {item['album']}")
@@ -45,7 +50,9 @@ def main():
             album=item["album"],
             image_path=item["image_path"],
             smart_bg=args.smart_bg,
-            font_path=args.font
+            font_path=args.font,
+            max_font_pt=args.max_font,
+            min_font_pt=args.min_font
         )
         rendered_cards.append(card_img)
 
