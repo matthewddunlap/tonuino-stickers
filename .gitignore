@@ -1,3 +1,5 @@
 covers/
 .venv/
 __pycache__/
+*.pdf
+*.svg
