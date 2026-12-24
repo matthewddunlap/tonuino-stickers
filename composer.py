@@ -1,10 +1,10 @@
-"""Card bitmap compositor with inset art protection, bleed, and typography."""
+"""Card bitmap compositor with inset art protection, bleed, and vertically centered text."""
 
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageOps
 import config
 from color_utils import sample_top_strip_color, get_text_colors
-from typography import fit_card_text, load_font
+from typography import fit_card_text, load_font, measure_line
 
 def compose_card(
     artist: str,
@@ -19,14 +19,14 @@ def compose_card(
 ) -> Image.Image:
     """
     Builds a CR80 card image at 300 DPI:
-      - Album art & text are inset 2.0mm inside the cutline (100% uncropped).
-      - Background color floods the 2.0mm margin and extends outward as bleed.
+      - Album art & text are inset 2.0mm inside the cutline.
+      - Background color floods margins and bleed.
+      - Text block is strictly bounded and vertically centered.
     """
     total_w_px = config.mm_to_px(config.CARD_WIDTH_MM + (2 * config.BLEED_MM))
     total_h_px = config.mm_to_px(config.CARD_HEIGHT_MM + (2 * config.BLEED_MM))
     
-    # Distance from outer bitmap edge to content frame:
-    # Bleed (1.5mm) + Sticker Inset (0.5mm) + Content Inset (2.0mm) = 4.0mm
+    # Outer margin to content frame
     margin_x_px = config.mm_to_px(config.BLEED_MM + config.STICKER_INSET_MM + config.CONTENT_INSET_MM)
     margin_y_px = config.mm_to_px(config.BLEED_MM + config.STICKER_INSET_MM + config.CONTENT_INSET_MM)
     
@@ -34,7 +34,7 @@ def compose_card(
     art_size_px = config.mm_to_px(config.ARTWORK_SIZE_MM)
     text_h_px = config.mm_to_px(config.TEXT_AREA_HEIGHT_MM)
 
-    # 1. Load cover art & square crop to 1:1 (preserves 100% of the image)
+    # 1. Load cover art & square crop (100% intact)
     try:
         cover_raw = Image.open(image_path).convert("RGB")
     except Exception as e:
@@ -47,27 +47,28 @@ def compose_card(
     bg_rgb = sample_top_strip_color(cover_raw) if smart_bg else (255, 255, 255)
     primary_rgb, secondary_rgb = get_text_colors(bg_rgb)
 
-    # 3. Canvas base (floods entire card + 2mm margin + bleed with bg color)
+    # 3. Canvas base & paste cover art
     card_img = Image.new("RGB", (total_w_px, total_h_px), bg_rgb)
-    
-    # Paste square album cover at the bottom of the content frame
     art_y_px = margin_y_px + text_h_px
     card_img.paste(cover_resized, (margin_x_px, art_y_px))
 
     draw = ImageDraw.Draw(card_img)
 
-    # 4. Text Area Boundary (Top of content frame)
+    # 4. Text Area Boundary
+    # 2.0mm side padding inside the content frame for clean margins
+    pad_x_px = config.mm_to_px(2.0)
+    # 1.5mm top/bottom padding to guarantee zero collision with cutline or art
+    pad_y_px = config.mm_to_px(1.5)
+
+    text_box_x = margin_x_px + pad_x_px
+    text_box_y = margin_y_px + pad_y_px
+    text_box_w = content_w_px - (2 * pad_x_px)
+    text_box_h = text_h_px - (2 * pad_y_px)
+
     px_per_pt = config.DPI / 72.0
     
-    # Internal text padding (1.5mm) so text does not press against the content boundary
-    inner_pad_px = config.mm_to_px(1.5)
-    text_box_x = margin_x_px + inner_pad_px
-    text_box_y = margin_y_px + inner_pad_px
-    text_box_w = content_w_px - (2 * inner_pad_px)
-    text_box_h = text_h_px - (2 * inner_pad_px)
-
-    # Fit artist and album independently with balanced wrapping
-    a_size, a_lines, al_size, al_lines = fit_card_text(
+    # Fit typography
+    a_size, a_lines, al_size, al_lines, total_block_h = fit_card_text(
         artist=artist,
         album=album,
         box_w=text_box_w,
@@ -83,20 +84,21 @@ def compose_card(
     f_artist = load_font(font_path, a_size)
     f_album = load_font(font_path, al_size)
 
-    # 5. Render Text
-    cursor_y = text_box_y
-    for line in a_lines:
-        bb = draw.textbbox((0, 0), line, font=f_artist)
-        line_h = bb[3] - bb[1]
+    # 5. Render Text with Vertical Centering
+    # Extra vertical space is divided equally top and bottom
+    vertical_offset = max(0, (text_box_h - total_block_h) // 2)
+    cursor_y = text_box_y + vertical_offset
+
+    for i, line in enumerate(a_lines):
+        _, line_h = measure_line(line, f_artist, draw)
         draw.text((text_box_x, cursor_y), line, font=f_artist, fill=primary_rgb)
-        cursor_y += line_h + int(a_size * 0.20)
+        cursor_y += line_h + int(a_size * 0.18)
 
-    cursor_y += int(a_size * 0.15)
+    cursor_y += int(a_size * 0.35)  # Gap between Artist and Album
 
-    for line in al_lines:
-        bb = draw.textbbox((0, 0), line, font=f_album)
-        line_h = bb[3] - bb[1]
+    for i, line in enumerate(al_lines):
+        _, line_h = measure_line(line, f_album, draw)
         draw.text((text_box_x, cursor_y), line, font=f_album, fill=secondary_rgb)
-        cursor_y += line_h + int(al_size * 0.20)
+        cursor_y += line_h + int(al_size * 0.18)
 
     return card_img

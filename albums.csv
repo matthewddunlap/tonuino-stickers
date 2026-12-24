@@ -1,9 +1,11 @@
 artist,album,image_path,max_font_artist,min_font_artist,max_font_album,min_font_album
 Tom Petty, Wildflowers, covers/tom_petty-wildflowers.jpg
-Fleetwood Mac, The Very Best Of, covers/fleetwood-mac_the-very-best-of.jpg,20,20,20,20
+Fleetwood Mac, The Very Best Of, covers/fleetwood-mac_the-very-best-of.jpg,20,20,22,22
 Dolly Parton, The Essential, covers/dolly-parton_the-essential.jpg
 R.E.M.,Automatic for the People, covers/rem_automatic-for-the-people.jpg
 Red Hot Chili Peppers, Blood Sugar Sex Magik, covers/red-hot-chili-peppers_blood-sugar-sex-magik.jpg,20,20,20,18
 Fiona Apple, Tidal, covers/fiona-apple_tidal.jpg
 Alanis Morissette, Jagged Little Pill,covers/alanis-morissette_jagged-little-pill.jpg
 Bruce Springsteen, Greatest Hits, covers/bruce-springsteen_greatest-hits.jpg
+The Doors, The Very Best of, covers/the-doors_the-best-of.jpg
+The Rolling Stones, Singles Collection The London Years,covers/the-rolling stones_singles-collection-the-ondon-years.jpg,24,18,20,16
