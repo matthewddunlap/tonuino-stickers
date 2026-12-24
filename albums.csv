@@ -1,3 +1,3 @@
-artist,album,image_path,,max_font,min_font
-Tom Petty, Wildflowers, covers/tom_petty-wildflowers.jpg,24,14
-Fleetwood Mac, The Very Best Of, covers/fleetwood-mac_the-very-best-of.jpg,20,14
+artist,album,image_path
+Tom Petty, Wildflowers, covers/tom_petty-wildflowers.jpg
+Fleetwood Mac, The Very Best Of, covers/fleetwood-mac_the-very-best-of.jpg
