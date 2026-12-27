@@ -153,3 +153,15 @@ cr80_stickers/
 ├── requirements.txt    # Dependencies
 └── README.md
 ```
+
+## Managing Files
+
+# 1. Dry-run first
+./sync_tonuino.sh --source /path/to/music --destination /mnt/sd --dry-run
+
+# 2. Sync to SD card (creates 01..99/, albums.csv, and tracks.csv on SD card)
+./sync_tonuino.sh --source /path/to/music --destination /mnt/sd
+
+# 3. Print album or track report straight from the SD card
+./report_albums.sh /mnt/sd
+./report_albums.sh --tracks /mnt/sd
