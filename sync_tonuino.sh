@@ -7,6 +7,7 @@ temp_base="."
 dry_run=0
 transcode_mode="non-mp3" # non-mp3 | all | none
 level_mode="none"        # none | album | track
+target_lufs=-18
 max_folders=99
 max_tracks=255
 
@@ -20,6 +21,7 @@ Options:
   --temp-dir <dir>       Base directory for staging/transcoding (default: current dir '.')
   --level [album|track]  Analyze loudness with rsgain (without modifying source files)
                          and apply gain during ffmpeg encode (default mode: album)
+  --target-lufs <n>      Target loudness in LUFS for rsgain (-30 to -5, default: -18)
   --transcode-all        Also run existing .mp3 files through ffmpeg (-vn -ac 1)
   --no-transcode         Disable ffmpeg transcoding and keep original extensions
   -n, --dry-run          Preview actions without transcoding or writing to destination
@@ -74,6 +76,15 @@ while [ "$#" -gt 0 ]; do
       fi
       shift
       ;;
+    --target-lufs)
+      [ "$#" -ge 2 ] || { echo "Error: --target-lufs requires an integer (-30 to -5)." >&2; usage; }
+      target_lufs="$2"
+      shift 2
+      ;;
+    --target-lufs=*)
+      target_lufs="${1#--target-lufs=}"
+      shift
+      ;;
     --transcode-all)
       transcode_mode="all"
       shift
@@ -101,9 +112,20 @@ done
   usage
 }
 
+if ! [[ "$target_lufs" =~ ^-[0-9]+$ ]] || [ "$target_lufs" -lt -30 ] || [ "$target_lufs" -gt -5 ]; then
+  echo "Error: --target-lufs must be an integer between -30 and -5 (got '$target_lufs')." >&2
+  exit 1
+fi
+
 if [ "$level_mode" != "none" ] && [ "$transcode_mode" = "none" ]; then
   echo "Error: --level cannot be combined with --no-transcode." >&2
   exit 1
+fi
+
+if [ "$level_mode" = "none" ]; then
+  level_tag="none"
+else
+  level_tag="${level_mode}:${target_lufs}"
 fi
 
 command -v rsync >/dev/null 2>&1 || {
@@ -481,10 +503,15 @@ for (( i = 0; i < ${#plan_folders[@]}; i++ )); do
     if should_transcode "$orig_name"; then
       target_name="${track_str}.mp3"
       dest_track="$dest_abs/$folder_name/$target_name"
+      lmode_match=0
+      if [ "${prev_lmode[track_num]}" = "$level_tag" ] || { [ "$target_lufs" -eq -18 ] && [ "${prev_lmode[track_num]}" = "$level_mode" ]; }; then
+        lmode_match=1
+      fi
+
       if [ -f "$dest_track" ] \
         && [ "${prev_target[track_num]}" = "$target_name" ] \
         && [ "${prev_orig[track_num]}" = "$orig_name" ] \
-        && [ "${prev_lmode[track_num]}" = "$level_mode" ]; then
+        && [ "$lmode_match" -eq 1 ]; then
         src_mtime="$(get_mtime "$src_file")"
         dest_mtime="$(get_mtime "$dest_track")"
         if [ "$dest_mtime" -ge $(( src_mtime - 2 )) ]; then
@@ -502,9 +529,9 @@ for (( i = 0; i < ${#plan_folders[@]}; i++ )); do
   rg_files=()
   rg_gains=()
   if [ "$need_rsgain" -eq 1 ] && [ "$dry_run" -eq 0 ]; then
-    echo "  Analyzing loudness with rsgain ($level_mode mode)..."
+    echo "  Analyzing loudness with rsgain ($level_mode mode, target: ${target_lufs} LUFS)..."
     rsgain_out="$stage_dir/rsgain_${folder_name}.tsv"
-    rsgain custom -a -c p -s s -q -O "${tracks[@]}" > "$rsgain_out"
+    rsgain custom -a -l "$target_lufs" -c p -s s -q -O "${tracks[@]}" > "$rsgain_out"
 
     r_line=0
     while IFS=$'\t' read -r col_file col_lufs col_gain _rest; do
@@ -539,13 +566,13 @@ for (( i = 0; i < ${#plan_folders[@]}; i++ )); do
     if should_transcode "$orig_name"; then
       target_name="${track_str}.mp3"
       dest_track="$dest_abs/$folder_name/$target_name"
-      recorded_lmode="$level_mode"
+      recorded_lmode="$level_tag"
 
       if [ "$dry_run" -eq 1 ]; then
         if [ "${track_uptodate[t]}" -eq 1 ]; then
           echo "  [DRY-RUN] $target_name <- up-to-date (skip transcode/sync) [$orig_name]"
         elif [ "$level_mode" != "none" ]; then
-          echo "  [DRY-RUN] $target_name <- rsgain ($level_mode) + transcode '$orig_name'"
+          echo "  [DRY-RUN] $target_name <- rsgain ($level_tag) + transcode '$orig_name'"
         else
           echo "  [DRY-RUN] $target_name <- transcode '$orig_name'"
         fi
@@ -554,7 +581,7 @@ for (( i = 0; i < ${#plan_folders[@]}; i++ )); do
           ln -s -- "$dest_track" "$album_stage/$target_name"
         else
           ff_args=(
-            -nostdin -hide_banner -loglevel error -y
+            -nostdin -hide_banner -loglevel fatal -y
             -i "$src_file"
             -map_metadata 0
           )
@@ -577,7 +604,7 @@ for (( i = 0; i < ${#plan_folders[@]}; i++ )); do
               exit 1
             fi
 
-            echo "  Transcoding $target_name <- $orig_name (gain: ${gain_db} dB, $level_mode)"
+            echo "  Transcoding $target_name <- $orig_name (gain: ${gain_db} dB, $level_tag)"
             ff_args+=(
               -af "volume=${gain_db}dB"
               -metadata REPLAYGAIN_ALGORITHM=
