@@ -6,6 +6,7 @@ destination=""
 temp_base="."
 dry_run=0
 transcode_mode="non-mp3" # non-mp3 | all | none
+level_mode="none"        # none | album | track
 max_folders=99
 max_tracks=255
 
@@ -14,13 +15,15 @@ usage() {
 Usage: $(basename "$0") --source <music_dir> --destination <sd_card_dir> [options]
 
 Options:
-  --source <dir>       Source music library (left untouched)
-  --destination <dir>  FAT destination directory (e.g. mounted TonUINO SD card)
-  --temp-dir <dir>     Base directory for staging/transcoding (default: current dir '.')
-  --transcode-all      Also run existing .mp3 files through ffmpeg (-vn -ac 1)
-  --no-transcode       Disable ffmpeg transcoding and keep original extensions
-  -n, --dry-run        Preview actions without transcoding or writing to destination
-  -h, --help           Show this help
+  --source <dir>         Source music library (left untouched)
+  --destination <dir>    FAT destination directory (e.g. mounted TonUINO SD card)
+  --temp-dir <dir>       Base directory for staging/transcoding (default: current dir '.')
+  --level [album|track]  Analyze loudness with rsgain (without modifying source files)
+                         and apply gain during ffmpeg encode (default mode: album)
+  --transcode-all        Also run existing .mp3 files through ffmpeg (-vn -ac 1)
+  --no-transcode         Disable ffmpeg transcoding and keep original extensions
+  -n, --dry-run          Preview actions without transcoding or writing to destination
+  -h, --help             Show this help
 EOF
   exit 1
 }
@@ -54,6 +57,23 @@ while [ "$#" -gt 0 ]; do
       temp_base="${1#--temp-dir=}"
       shift
       ;;
+    --level)
+      if [ "$#" -ge 2 ] && { [ "$2" = "album" ] || [ "$2" = "track" ]; }; then
+        level_mode="$2"
+        shift 2
+      else
+        level_mode="album"
+        shift
+      fi
+      ;;
+    --level=*)
+      level_mode="${1#--level=}"
+      if [ "$level_mode" != "album" ] && [ "$level_mode" != "track" ]; then
+        echo "Error: --level must be 'album' or 'track' (got '$level_mode')." >&2
+        usage
+      fi
+      shift
+      ;;
     --transcode-all)
       transcode_mode="all"
       shift
@@ -80,6 +100,11 @@ done
   echo "Error: Both --source and --destination are required." >&2
   usage
 }
+
+if [ "$level_mode" != "none" ] && [ "$transcode_mode" = "none" ]; then
+  echo "Error: --level cannot be combined with --no-transcode." >&2
+  exit 1
+fi
 
 command -v rsync >/dev/null 2>&1 || {
   echo "Error: rsync is not installed." >&2
@@ -216,7 +241,7 @@ write_csv_files() {
   } > "$a_tmp"
 
   {
-    printf 'folder,track,original_filename,target_filename\n'
+    printf 'folder,track,original_filename,target_filename,level_mode\n'
     for (( idx = 1; idx <= max_folders; idx++ )); do
       [ "${folder_used[idx]:-0}" -eq 1 ] || continue
       folder_name="$(printf '%02d' "$idx")"
@@ -309,13 +334,14 @@ if [ -f "$tracks_csv" ]; then
       return n
     }
     NR > 1 && length($0) > 0 {
-      parse_csv($0, a)
+      n = parse_csv($0, a)
       f = a[1]
+      lm = (n >= 5 && length(a[5]) > 0) ? a[5] : "none"
       if (f ~ /^[0-9][0-9]$/) {
         cf = stage "/tracks_" f ".csv"
         pf = stage "/prev_" f ".tsv"
         print $0 >> cf
-        print a[2] "\t" a[4] "\t" a[3] >> pf
+        print a[2] "\t" a[4] "\t" a[3] "\t" lm >> pf
         close(cf)
         close(pf)
       }
@@ -336,7 +362,7 @@ if [ "${#album_dirs[@]}" -eq 0 ]; then
   exit 0
 fi
 
-# 3. Preflight pass: validate folder/track caps, assign folder numbers, check ffmpeg requirement
+# 3. Preflight pass: validate folder/track caps, assign folder numbers, check tools
 plan_folders=()
 plan_dirs=()
 max_tracks_seen=0
@@ -404,9 +430,15 @@ if [ "$needs_ffmpeg" -eq 1 ] && [ "$dry_run" -eq 0 ]; then
     echo "Error: ffmpeg is required for transcoding but was not found in PATH." >&2
     exit 1
   }
+  if [ "$level_mode" != "none" ]; then
+    command -v rsgain >/dev/null 2>&1 || {
+      echo "Error: rsgain is required when --level is enabled but was not found in PATH." >&2
+      exit 1
+    }
+  fi
 fi
 
-# 4. Process one album at a time (convert/stage -> rsync -> cleanup staged album -> update CSVs)
+# 4. Process one album at a time
 dest_slash="${dest_abs%/}/"
 rsync_opts=(-rtOL --modify-window=1 --delete --exclude='.*' -v --progress)
 
@@ -417,15 +449,16 @@ for (( i = 0; i < ${#plan_folders[@]}; i++ )); do
 
   echo "=== [$folder_name] ${folder_artist[idx]} - ${folder_album[idx]} (${folder_tracks[idx]} tracks) ==="
 
-  # Load previous track mappings for this folder for incremental transcode skipping
   declare -a prev_target=()
   declare -a prev_orig=()
+  declare -a prev_lmode=()
   if [ -f "$stage_dir/prev_${folder_name}.tsv" ]; then
-    while IFS=$'\t' read -r p_num p_target p_orig; do
+    while IFS=$'\t' read -r p_num p_target p_orig p_lmode; do
       [ -n "$p_num" ] || continue
       p_idx=$((10#$p_num))
       prev_target[p_idx]="$p_target"
       prev_orig[p_idx]="$p_orig"
+      prev_lmode[p_idx]="${p_lmode:-none}"
     done < "$stage_dir/prev_${folder_name}.tsv"
   fi
 
@@ -433,6 +466,64 @@ for (( i = 0; i < ${#plan_folders[@]}; i++ )); do
   while IFS= read -r -d '' file; do
     tracks+=("$file")
   done < <(find_audio_in_dir "$dir" | sort_tracks_nul)
+
+  # Determine up-to-date status per track first so we skip rsgain for untouched albums
+  declare -a track_uptodate=()
+  need_rsgain=0
+
+  for (( t = 0; t < ${#tracks[@]}; t++ )); do
+    src_file="${tracks[t]}"
+    orig_name="$(basename -- "$src_file")"
+    track_num=$(( t + 1 ))
+    track_str="$(printf '%03d' "$track_num")"
+    track_uptodate[t]=0
+
+    if should_transcode "$orig_name"; then
+      target_name="${track_str}.mp3"
+      dest_track="$dest_abs/$folder_name/$target_name"
+      if [ -f "$dest_track" ] \
+        && [ "${prev_target[track_num]}" = "$target_name" ] \
+        && [ "${prev_orig[track_num]}" = "$orig_name" ] \
+        && [ "${prev_lmode[track_num]}" = "$level_mode" ]; then
+        src_mtime="$(get_mtime "$src_file")"
+        dest_mtime="$(get_mtime "$dest_track")"
+        if [ "$dest_mtime" -ge $(( src_mtime - 2 )) ]; then
+          track_uptodate[t]=1
+        fi
+      fi
+      if [ "${track_uptodate[t]}" -eq 0 ] && [ "$level_mode" != "none" ]; then
+        need_rsgain=1
+      fi
+    fi
+  done
+
+  # Run rsgain on source tracks (scan-only, never modifies source files) if needed
+  rsgain_album_gain=""
+  rg_files=()
+  rg_gains=()
+  if [ "$need_rsgain" -eq 1 ] && [ "$dry_run" -eq 0 ]; then
+    echo "  Analyzing loudness with rsgain ($level_mode mode)..."
+    rsgain_out="$stage_dir/rsgain_${folder_name}.tsv"
+    rsgain custom -a -c p -s s -q -O "${tracks[@]}" > "$rsgain_out"
+
+    r_line=0
+    while IFS=$'\t' read -r col_file col_lufs col_gain _rest; do
+      r_line=$((r_line + 1))
+      col_file="${col_file%$'\r'}"
+      col_gain="${col_gain%$'\r'}"
+      [ "$r_line" -eq 1 ] && [ "$col_file" = "Filename" ] && continue
+      [ -n "$col_file" ] || continue
+
+      col_gain="${col_gain% dB}"
+      col_gain="${col_gain// /}"
+      if [ "$col_file" = "Album" ]; then
+        rsgain_album_gain="$col_gain"
+      else
+        rg_files+=("$col_file")
+        rg_gains+=("$col_gain")
+      fi
+    done < "$rsgain_out"
+  fi
 
   album_stage="$stage_dir/$folder_name"
   mkdir -p -- "$album_stage"
@@ -443,36 +534,69 @@ for (( i = 0; i < ${#plan_folders[@]}; i++ )); do
     orig_name="$(basename -- "$src_file")"
     track_num=$(( t + 1 ))
     track_str="$(printf '%03d' "$track_num")"
+    recorded_lmode="none"
 
     if should_transcode "$orig_name"; then
       target_name="${track_str}.mp3"
       dest_track="$dest_abs/$folder_name/$target_name"
-      up_to_date=0
-
-      if [ -f "$dest_track" ] && [ "${prev_target[track_num]}" = "$target_name" ] && [ "${prev_orig[track_num]}" = "$orig_name" ]; then
-        src_mtime="$(get_mtime "$src_file")"
-        dest_mtime="$(get_mtime "$dest_track")"
-        if [ "$dest_mtime" -ge $(( src_mtime - 2 )) ]; then
-          up_to_date=1
-        fi
-      fi
+      recorded_lmode="$level_mode"
 
       if [ "$dry_run" -eq 1 ]; then
-        if [ "$up_to_date" -eq 1 ]; then
+        if [ "${track_uptodate[t]}" -eq 1 ]; then
           echo "  [DRY-RUN] $target_name <- up-to-date (skip transcode/sync) [$orig_name]"
+        elif [ "$level_mode" != "none" ]; then
+          echo "  [DRY-RUN] $target_name <- rsgain ($level_mode) + transcode '$orig_name'"
         else
           echo "  [DRY-RUN] $target_name <- transcode '$orig_name'"
         fi
       else
-        if [ "$up_to_date" -eq 1 ]; then
+        if [ "${track_uptodate[t]}" -eq 1 ]; then
           ln -s -- "$dest_track" "$album_stage/$target_name"
         else
-          echo "  Transcoding $target_name <- $orig_name"
-          ffmpeg -nostdin -hide_banner -loglevel error -y \
-            -i "$src_file" \
-            -map_metadata 0 \
-            -vn -ac 1 -codec:a libmp3lame -q:a 2 \
+          ff_args=(
+            -nostdin -hide_banner -loglevel error -y
+            -i "$src_file"
+            -map_metadata 0
+          )
+
+          if [ "$level_mode" != "none" ]; then
+            gain_db=""
+            if [ "$level_mode" = "album" ]; then
+              gain_db="${rsgain_album_gain:-${rg_gains[0]}}"
+            else
+              for (( g = 0; g < ${#rg_files[@]}; g++ )); do
+                if [ "${rg_files[g]}" = "$orig_name" ]; then
+                  gain_db="${rg_gains[g]}"
+                  break
+                fi
+              done
+            fi
+
+            if ! [[ "$gain_db" =~ ^[+-]?[0-9]+(\.[0-9]+)?$ ]]; then
+              echo "Error: Could not determine rsgain value for '$orig_name' (got '$gain_db')." >&2
+              exit 1
+            fi
+
+            echo "  Transcoding $target_name <- $orig_name (gain: ${gain_db} dB, $level_mode)"
+            ff_args+=(
+              -af "volume=${gain_db}dB"
+              -metadata REPLAYGAIN_ALGORITHM=
+              -metadata REPLAYGAIN_REFERENCE_LOUDNESS=
+              -metadata REPLAYGAIN_TRACK_GAIN=
+              -metadata REPLAYGAIN_TRACK_PEAK=
+              -metadata REPLAYGAIN_ALBUM_GAIN=
+              -metadata REPLAYGAIN_ALBUM_PEAK=
+            )
+          else
+            echo "  Transcoding $target_name <- $orig_name"
+          fi
+
+          ff_args+=(
+            -vn -ac 1 -codec:a libmp3lame -q:a 2
             "$album_stage/$target_name"
+          )
+
+          ffmpeg "${ff_args[@]}"
           touch -r "$src_file" -- "$album_stage/$target_name"
         fi
       fi
@@ -493,11 +617,12 @@ for (( i = 0; i < ${#plan_folders[@]}; i++ )); do
       fi
     fi
 
-    printf '%s,%s,%s,%s\n' \
+    printf '%s,%s,%s,%s,%s\n' \
       "$(csv_escape "$folder_name")" \
       "$(csv_escape "$track_str")" \
       "$(csv_escape "$orig_name")" \
-      "$(csv_escape "$target_name")" >> "$stage_dir/tracks_${folder_name}.csv.new"
+      "$(csv_escape "$target_name")" \
+      "$(csv_escape "$recorded_lmode")" >> "$stage_dir/tracks_${folder_name}.csv.new"
   done
 
   if [ "$dry_run" -eq 0 ]; then
